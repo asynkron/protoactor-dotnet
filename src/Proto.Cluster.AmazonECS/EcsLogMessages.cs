@@ -4,6 +4,8 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
+#nullable enable
+
 using System;
 using System.Net;
 using System.Net.Http;
@@ -14,11 +16,8 @@ namespace Proto.Cluster.AmazonECS;
 internal static partial class EcsLogMessages
 {
     // EcsUtils
-    [LoggerMessage(EventId = 0, Level = LogLevel.Warning, Message = "Own task {Arn} not found in ECS")]
-    internal static partial void OwnTaskNotFound(this ILogger logger, string arn);
-
-    [LoggerMessage(EventId = 1, Level = LogLevel.Debug, Message = "Skipping Task {Arn}, in group {Group}")]
-    internal static partial void SkippingTaskOtherGroup(this ILogger logger, string arn, string group);
+    [LoggerMessage(EventId = 1, Level = LogLevel.Debug, Message = "Skipping Task {Arn}, in cluster {Cluster}")]
+    internal static partial void SkippingTaskOtherCluster(this ILogger logger, string arn, string? cluster);
 
     [LoggerMessage(EventId = 2, Level = LogLevel.Debug, Message = "Skipping Task {Arn}, {Status}")]
     internal static partial void SkippingTaskStopped(this ILogger logger, string arn, string status);
@@ -43,9 +42,6 @@ internal static partial class EcsLogMessages
 
     [LoggerMessage(EventId = 13, Message = "Got members {Members}")]
     internal static partial void GotMembers(this ILogger logger, LogLevel level, int members);
-
-    [LoggerMessage(EventId = 14, Level = LogLevel.Warning, Message = "Failed to get members from ECS")]
-    internal static partial void NoMembersFromEcs(this ILogger logger);
 
     [LoggerMessage(EventId = 15, Level = LogLevel.Error, Message = "Failed to get members from ECS")]
     internal static partial void FailedToGetMembers(this ILogger logger, Exception exception);

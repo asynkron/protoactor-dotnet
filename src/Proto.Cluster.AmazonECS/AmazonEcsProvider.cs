@@ -80,17 +80,10 @@ public class AmazonEcsProvider : BaseClusterProvider
 
                     try
                     {
-                        var members = await _client.GetMembers(_ecsClusterName, _taskArn).ConfigureAwait(false);
+                        var members = await _client.GetMembers(_ecsClusterName, _clusterName).ConfigureAwait(false);
 
-                        if (members != null)
-                        {
-                            Logger.GotMembers(_config.DebugLogLevel, members.Length);
-                            _cluster.MemberList.UpdateClusterTopology(members);
-                        }
-                        else
-                        {
-                            Logger.NoMembersFromEcs();
-                        }
+                        Logger.GotMembers(_config.DebugLogLevel, members.Length);
+                        _cluster.MemberList.UpdateClusterTopology(members);
                     }
                     catch (Exception x)
                     {

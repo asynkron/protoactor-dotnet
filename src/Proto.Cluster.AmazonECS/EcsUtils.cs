@@ -22,9 +22,8 @@ public static class EcsUtils
 {
     private static readonly ILogger Logger = Log.CreateLogger(typeof(EcsUtils).FullName!);
 
-    /// Only tasks in the same group as ownTaskArn - one ECS service - can be members: stacks share an ECS cluster,
-    /// and a grain placed on another stack's task would run against that stack's tables
-    public static async Task<Member[]?> GetMembers(this IAmazonECS c, string ecsClusterName, string ownTaskArn)
+    /// Only tasks tagged with clusterName are members: several Proto clusters can share one ECS cluster
+    public static async Task<Member[]> GetMembers(this IAmazonECS c, string ecsClusterName, string clusterName)
     {
         // ListTasks only gives tasks desired RUNNING by default - a task being replaced is desired STOPPED while it
         // still runs (and serves), so both are listed. Stopped tasks are filtered on LastStatus below
@@ -62,25 +61,10 @@ public static class EcsUtils
             tasks.AddRange(described.Tasks ?? new List<Task>());
         }
 
-        var group = tasks.FirstOrDefault(t => t.TaskArn == ownTaskArn)?.Group;
-
-        // Without its own group every stack's tasks would pass as members - keep the topology until it's found
-        if (group == null)
-        {
-            Logger.OwnTaskNotFound(ownTaskArn);
-            return null;
-        }
-
         var members = new List<Member>();
 
         foreach (var task in tasks)
         {
-            if (task.Group != group)
-            {
-                Logger.SkippingTaskOtherGroup(task.TaskArn, task.Group);
-                continue;
-            }
-
             // By what the task is doing, not what ECS intends: a task being replaced is desired STOPPED for the whole
             // load balancer drain, while still running. Dropping it then blocks it mid-request - it leaves gracefully
             // (gossiping that it's left) on the SIGTERM that follows the drain
@@ -95,6 +79,15 @@ public static class EcsUtils
             if (!metadata.ContainsKey(ProtoLabels.LabelMemberId))
             {
                 Logger.SkippingTaskNoProtoTags(task.TaskArn);
+
+                continue;
+            }
+
+            metadata.TryGetValue(ProtoLabels.LabelCluster, out var taskCluster);
+
+            if (taskCluster != clusterName)
+            {
+                Logger.SkippingTaskOtherCluster(task.TaskArn, taskCluster);
 
                 continue;
             }
