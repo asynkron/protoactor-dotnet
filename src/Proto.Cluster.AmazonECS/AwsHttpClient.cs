@@ -30,17 +30,16 @@ public class AwsEcsContainerMetadataHttpClient
             {
                 var json = GetResponseString(HttpMethod.Get, containerMetadataUri);
 
-                _logger.LogInformation("[AwsEcsContainerMetadataHttpClient] got metadata for container {Metadata}",
-                    json);
+                _logger.GotContainerMetadata(json);
 
                 return JsonSerializer.Deserialize<ContainerMetadata>(json);
             }
 
-            _logger.LogError("[AwsEcsContainerMetadataHttpClient] failed to get Metadata {Url}", str);
+            _logger.FailedToGetMetadata(str);
         }
         catch (Exception x)
         {
-            _logger.LogError(x, "[AwsEcsContainerMetadataHttpClient] failed to get Metadata {Url}", str);
+            _logger.FailedToGetMetadata(x, str);
         }
 
         return null;
@@ -55,16 +54,16 @@ public class AwsEcsContainerMetadataHttpClient
             if (Uri.TryCreate(str, UriKind.Absolute, out var containerMetadataUri))
             {
                 var json = GetResponseString(HttpMethod.Get, containerMetadataUri);
-                _logger.LogInformation("[AwsEcsContainerMetadataHttpClient] got metadata for task {Metadata}", json);
+                _logger.GotTaskMetadata(json);
 
                 return JsonSerializer.Deserialize<TaskMetadata>(json);
             }
 
-            _logger.LogError("[AwsEcsContainerMetadataHttpClient] failed to get Metadata {Url}", str);
+            _logger.FailedToGetMetadata(str);
         }
         catch (Exception x)
         {
-            _logger.LogError(x, "[AwsEcsContainerMetadataHttpClient] failed to get Metadata {Url}", str);
+            _logger.FailedToGetMetadata(x, str);
         }
 
         return null;
@@ -79,7 +78,7 @@ public class AwsEcsContainerMetadataHttpClient
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "[AwsEcsContainerMetadataHttpClient] failed to get Host Private IPv4 Address");
+            _logger.FailedToGetHostPrivateIp(ex);
         }
 
         return null;
@@ -94,7 +93,7 @@ public class AwsEcsContainerMetadataHttpClient
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "[AwsEcsContainerMetadataHttpClient] failed to get Host Public IPv4 Address");
+            _logger.FailedToGetHostPublicIp(ex);
         }
 
         return null;
@@ -116,8 +115,7 @@ public class AwsEcsContainerMetadataHttpClient
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogError("Failed to execute HTTP request. Method: {Method}, Request URI: {RequestUri}, Status code: {StatusCode}",
-                    method, requestUri, response.StatusCode);
+                _logger.HttpRequestFailed(method, requestUri, response.StatusCode);
 
                 return default;
             }
@@ -126,11 +124,11 @@ public class AwsEcsContainerMetadataHttpClient
         }
         catch (HttpRequestException ex)
         {
-            _logger.LogError(ex, "Failed to get AWS metadata response");
+            _logger.FailedToGetMetadataResponse(ex);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to get AWS metadata response");
+            _logger.FailedToGetMetadataResponse(ex);
         }
 
         return default;
