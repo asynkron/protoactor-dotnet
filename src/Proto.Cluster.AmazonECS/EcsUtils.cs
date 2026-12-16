@@ -4,6 +4,8 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -12,45 +14,80 @@ using Amazon.ECS;
 using Amazon.ECS.Model;
 using Microsoft.Extensions.Logging;
 using Task = Amazon.ECS.Model.Task;
+using Tag = Amazon.ECS.Model.Tag;
 
 namespace Proto.Cluster.AmazonECS;
 
 public static class EcsUtils
 {
-    private static readonly ILogger Logger = Log.CreateLogger(nameof(EcsUtils));
+    private static readonly ILogger Logger = Log.CreateLogger(typeof(EcsUtils).FullName!);
 
-    public static async Task<Member[]> GetMembers(this AmazonECSClient c, string ecsClusterName)
+    /// Only tasks tagged with clusterName are members: several Proto clusters can share one ECS cluster
+    public static async Task<Member[]> GetMembers(this IAmazonECS c, string ecsClusterName, string clusterName)
     {
-        var allTasks = await c.ListTasksAsync(new ListTasksRequest
-            {
-                Cluster = ecsClusterName
-            }
-        ).ConfigureAwait(false);
+        // ListTasks only gives tasks desired RUNNING by default - a task being replaced is desired STOPPED while it
+        // still runs (and serves), so both are listed. Stopped tasks are filtered on LastStatus below
+        var arns = new List<string>();
 
-        var instanceArns = allTasks.TaskArns;
-
-        if (!instanceArns.Any())
+        foreach (var desired in new[] { DesiredStatus.RUNNING, DesiredStatus.STOPPED })
         {
-            return Array.Empty<Member>();
+            string? next = null;
+
+            do
+            {
+                var page = await c.ListTasksAsync(new ListTasksRequest
+                {
+                    Cluster = ecsClusterName,
+                    DesiredStatus = desired,
+                    NextToken = next
+                }).ConfigureAwait(false);
+
+                arns.AddRange(page.TaskArns ?? new List<string>());
+                next = page.NextToken;
+            } while (next != null);
         }
 
-        var describedTasks = await c.DescribeTasksAsync(new DescribeTasksRequest
+        var tasks = new List<Task>();
+
+        foreach (var chunk in arns.Distinct().Chunk(100))
+        {
+            var described = await c.DescribeTasksAsync(new DescribeTasksRequest
             {
-                Include = { "TAGS" },
+                Include = new List<string> { "TAGS" },
                 Cluster = ecsClusterName,
-                Tasks = instanceArns
-            }
-        ).ConfigureAwait(false);
+                Tasks = chunk.ToList()
+            }).ConfigureAwait(false);
+
+            tasks.AddRange(described.Tasks ?? new List<Task>());
+        }
 
         var members = new List<Member>();
 
-        foreach (var task in describedTasks.Tasks)
+        foreach (var task in tasks)
         {
+            // By what the task is doing, not what ECS intends: a task being replaced is desired STOPPED for the whole
+            // load balancer drain, while still running. Dropping it then blocks it mid-request - it leaves gracefully
+            // (gossiping that it's left) on the SIGTERM that follows the drain
+            if (task.LastStatus is "DEPROVISIONING" or "STOPPED" or "DELETED")
+            {
+                Logger.SkippingTaskStopped(task.TaskArn, task.LastStatus);
+                continue;
+            }
+
             var metadata = task.GetMetadata();
 
             if (!metadata.ContainsKey(ProtoLabels.LabelMemberId))
             {
-                Logger.LogWarning("Skipping Task {Arn}, no Proto Tags found", task.TaskArn);
+                Logger.SkippingTaskNoProtoTags(task.TaskArn);
+
+                continue;
+            }
+
+            metadata.TryGetValue(ProtoLabels.LabelCluster, out var taskCluster);
+
+            if (taskCluster != clusterName)
+            {
+                Logger.SkippingTaskOtherCluster(task.TaskArn, taskCluster);
 
                 continue;
             }
@@ -59,12 +96,23 @@ public static class EcsUtils
                 .Where(kvp => kvp.Key.StartsWith(ProtoLabels.LabelKind))
                 .Select(kvp => kvp.Key[(ProtoLabels.LabelKind.Length + 1)..])
                 .ToArray();
+            var port = int.Parse(metadata[ProtoLabels.LabelPort]);
+            metadata.TryGetValue(ProtoLabels.LabelHost, out string? host);
+
+            var container = task.Containers.First();
+            var @interface = container.NetworkInterfaces?.FirstOrDefault();
+
+            if (@interface == null && string.IsNullOrEmpty(host))
+            {
+                Logger.SkippingTaskNoNetwork(task.TaskArn);
+                continue;
+            }
 
             var member = new Member
             {
                 Id = metadata[ProtoLabels.LabelMemberId],
-                Port = int.Parse(metadata[ProtoLabels.LabelPort]),
-                Host = task.Containers.First().NetworkInterfaces.First().PrivateIpv4Address,
+                Port = port,
+                Host = host ?? @interface?.PrivateIpv4Address,
                 Kinds = { kinds }
             };
 
@@ -75,16 +123,16 @@ public static class EcsUtils
     }
 
     public static IDictionary<string, string> GetMetadata(this Task task) =>
-        task.Tags.ToDictionary(t => t.Key, t => t.Value);
+        (task.Tags ?? new List<Tag>()).ToDictionary(t => t.Key, t => t.Value);
 
-    public static async System.Threading.Tasks.Task UpdateMetadata(this AmazonECSClient c, string resourceArn,
+    public static async System.Threading.Tasks.Task UpdateMetadata(this IAmazonECS c, string resourceArn,
         IDictionary<string, string> metadata)
     {
         var tags = metadata.Select(kvp => new Tag
-                {
-                    Key = kvp.Key,
-                    Value = kvp.Value
-                }
+        {
+            Key = kvp.Key,
+            Value = kvp.Value
+        }
             )
             .ToList();
 
@@ -92,6 +140,15 @@ public static class EcsUtils
         {
             ResourceArn = resourceArn,
             Tags = tags
+        }).ConfigureAwait(false);
+    }
+
+    public static async System.Threading.Tasks.Task ClearMetadata(this IAmazonECS c, string resourceArn)
+    {
+        await c.UntagResourceAsync(new UntagResourceRequest
+        {
+            ResourceArn = resourceArn,
+            TagKeys = new List<string>(ProtoLabels.AllLabels)
         }).ConfigureAwait(false);
     }
 }

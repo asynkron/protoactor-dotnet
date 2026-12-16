@@ -18,18 +18,21 @@ namespace Proto.Cluster.AmazonECS;
 public class AmazonEcsProvider : BaseClusterProvider
 {
     private static readonly ILogger _logger = Log.CreateLogger<AmazonEcsProvider>();
-    private readonly AmazonECSClient _client;
+    private readonly IAmazonECS _client;
     private readonly AmazonEcsProviderConfig _config;
     private readonly string _ecsClusterName;
     private readonly string _taskArn;
+    private readonly int? _advertisedPort;
+    private readonly string _advertisedHost;
 
-    public AmazonEcsProvider(AmazonECSClient client, string ecsClusterName, string taskArn,
-        AmazonEcsProviderConfig config)
+    public AmazonEcsProvider(IAmazonECS client, string ecsClusterName, string taskArn, AmazonEcsProviderConfig config, int? advertisedPort, string advertisedHost)
     {
         _ecsClusterName = ecsClusterName;
         _client = client;
         _config = config;
         _taskArn = taskArn;
+        _advertisedPort = advertisedPort;
+        _advertisedHost = advertisedHost;
     }
 
     protected override ILogger Logger => _logger;
@@ -38,15 +41,19 @@ public class AmazonEcsProvider : BaseClusterProvider
 
     protected override async Task RegisterMemberInner()
     {
-        Logger.LogInformation("[Cluster][AmazonEcsProvider] Registering service {PodName} on {PodIp}", _taskArn,
-            _address);
+        Logger.RegisteringService(_taskArn, _address);
 
         var tags = new Dictionary<string, string>
         {
             [ProtoLabels.LabelCluster] = _clusterName,
-            [ProtoLabels.LabelPort] = _port.ToString(),
-            [ProtoLabels.LabelMemberId] = _cluster.System.Id
+            [ProtoLabels.LabelPort] = (_advertisedPort ?? _port).ToString(),
+            [ProtoLabels.LabelMemberId] = _cluster.System.Id,
         };
+
+        if (!string.IsNullOrEmpty(_advertisedHost))
+        {
+            tags[ProtoLabels.LabelHost] = _advertisedHost;
+        }
 
         foreach (var kind in _kinds)
         {
@@ -60,7 +67,7 @@ public class AmazonEcsProvider : BaseClusterProvider
         }
         catch (Exception x)
         {
-            Logger.LogError(x, "Failed to update metadata");
+            Logger.FailedToUpdateMetadata(x);
         }
     }
 
@@ -69,25 +76,18 @@ public class AmazonEcsProvider : BaseClusterProvider
             {
                 while (!_cluster.System.Shutdown.IsCancellationRequested)
                 {
-                    Logger.Log(_config.DebugLogLevel, "Calling ECS API");
+                    Logger.CallingEcsApi(_config.DebugLogLevel);
 
                     try
                     {
-                        var members = await _client.GetMembers(_ecsClusterName).ConfigureAwait(false);
+                        var members = await _client.GetMembers(_ecsClusterName, _clusterName).ConfigureAwait(false);
 
-                        if (members != null)
-                        {
-                            Logger.Log(_config.DebugLogLevel, "Got members {Members}", members.Length);
-                            _cluster.MemberList.UpdateClusterTopology(members);
-                        }
-                        else
-                        {
-                            Logger.LogWarning("Failed to get members from ECS");
-                        }
+                        Logger.GotMembers(_config.DebugLogLevel, members.Length);
+                        _cluster.MemberList.UpdateClusterTopology(members);
                     }
                     catch (Exception x)
                     {
-                        Logger.LogError(x, "Failed to get members from ECS");
+                        Logger.FailedToGetMembers(x);
                     }
 
                     // Wait before polling ECS again for cluster membership changes
@@ -102,16 +102,23 @@ public class AmazonEcsProvider : BaseClusterProvider
         await Retry.Try(DeregisterMemberInner, onError: OnError, onFailed: OnFailed).ConfigureAwait(false);
 
         void OnError(int attempt, Exception exception) =>
-            logger.LogWarning(exception, "Failed to deregister service");
+            logger.DeregisterAttemptFailed(exception);
 
-        void OnFailed(Exception exception) => logger.LogError(exception, "Failed to deregister service");
+        void OnFailed(Exception exception) => logger.DeregisterFailed(exception);
     }
 
     private async Task DeregisterMemberInner()
     {
-        Logger.LogInformation("[Cluster][AmazonEcsProvider] Unregistering service {PodName} on {PodIp}", _taskArn,
-            _address);
+        Logger.UnregisteringService(_taskArn, _address);
 
-        await _client.UpdateMetadata(_taskArn, new Dictionary<string, string>()).ConfigureAwait(false);
+        try
+        {
+            await _client.ClearMetadata(_taskArn).ConfigureAwait(false);
+        }
+        // ECS refuses to untag a stopped task - and GetMembers already skips it, so it's deregistered regardless
+        catch (AmazonECSException x) when (x.Message.Contains("task is stopped", StringComparison.OrdinalIgnoreCase))
+        {
+            Logger.TaskAlreadyStopped(_taskArn);
+        }
     }
 }
