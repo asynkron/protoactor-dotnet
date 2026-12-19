@@ -10,7 +10,7 @@ namespace Proto.OpenTelemetry;
 
 internal static class OpenTelemetryHelpers
 {
-    private static readonly ActivitySource ActivitySource = new(ProtoTags.ActivitySourceName);
+    private static readonly ActivitySource ActivitySource = new(ProtoTags.ActivitySourceName, string.Empty);
 
     public static void DefaultSetupActivity(Activity _, object __)
     {

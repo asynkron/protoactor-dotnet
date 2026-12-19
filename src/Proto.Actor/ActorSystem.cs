@@ -33,7 +33,7 @@ public sealed class ActorSystem : IAsyncDisposable
     private string _host = NoHost;
     private int _port;
 
-    public static readonly ActivitySource ActivitySource = new("Proto.Actor");
+    public static readonly ActivitySource ActivitySource = new("Proto.Actor", string.Empty);
 
     public ActorSystem() : this(new ActorSystemConfig())
     {
